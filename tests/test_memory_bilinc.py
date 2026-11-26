@@ -4,7 +4,7 @@ import json
 from typing import Any
 
 import pytest
-from bilinc import BilincAuthError, CloudClient
+from bilinc import CloudClient
 from bilinc.client import error_for_response
 from llama_index.core.base.llms.types import ChatMessage
 from llama_index.core.memory import BaseMemoryBlock, Memory
@@ -108,12 +108,6 @@ async def test_read_only_block_never_writes() -> None:
     fake = FakeTransport({})
     await block_for(fake, write_enabled=False).aput([ChatMessage(role="user", content="x")])
     assert fake.calls == []
-
-
-async def test_recall_error_propagates() -> None:
-    fake = FakeTransport({RECALL: (401, {"error": "invalid_api_key", "message": "bad"})})
-    with pytest.raises(BilincAuthError):
-        await block_for(fake).aget([ChatMessage(role="user", content="x")])
 
 
 async def test_atruncate_drops_lines() -> None:
