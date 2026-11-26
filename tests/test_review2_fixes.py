@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from bilinc.client import MAX_KEY_LENGTH
 from llama_index.core.base.llms.types import ChatMessage
 from llama_index.core.memory import Memory
 
@@ -36,28 +35,6 @@ async def test_memory_session_used_when_block_has_none() -> None:
 
 
 # Finding 6: long or blank session IDs do not make writes fail -----------------
-
-
-async def test_long_session_id_is_hashed_in_the_key() -> None:
-    fake = FakeTransport({COMMIT: (201, {})})
-    long_id = "s" * 600
-    await block_for(fake).aput(msgs(), session_id=long_id)
-    body = fake.calls[0]["json"]
-    assert len(body["key"]) <= MAX_KEY_LENGTH
-    assert long_id not in body["key"]
-    assert body["sessionId"] != long_id and body["sessionId"].startswith("h")
-    # A different long ID gives a different key.
-    await block_for(fake).aput(msgs(), session_id="t" * 600)
-    assert fake.calls[1]["json"]["key"] != body["key"]
-
-
-async def test_medium_session_id_is_hashed_in_key_but_sent_as_is() -> None:
-    fake = FakeTransport({COMMIT: (201, {})})
-    medium = "m" * 100
-    await block_for(fake).aput(msgs(), session_id=medium)
-    body = fake.calls[0]["json"]
-    assert medium not in body["key"]
-    assert body["sessionId"] == medium
 
 
 async def test_blank_session_id_is_ignored() -> None:

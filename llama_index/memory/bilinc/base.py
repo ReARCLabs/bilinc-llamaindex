@@ -13,12 +13,9 @@ from llama_index.core.bridge.pydantic import Field, PrivateAttr, SecretStr
 from llama_index.core.memory.memory import BaseMemoryBlock
 
 from bilinc import BilincError, CloudClient
-from bilinc.client import MAX_KEY_LENGTH, MAX_QUERY_LENGTH, MAX_SOURCE_LENGTH
+from bilinc.client import MAX_KEY_LENGTH, MAX_QUERY_LENGTH
 
 MEMORY_TYPES = ("episodic", "procedural", "semantic", "working", "spatial")
-# A session ID goes into the memory key; longer ones are replaced by a hash there.
-MAX_SESSION_SCOPE = 64
-MAX_KEY_PREFIX = MAX_KEY_LENGTH - MAX_SESSION_SCOPE - 18  # ".<scope>.<16 hex>"
 
 logger = logging.getLogger(__name__)
 
@@ -45,18 +42,21 @@ def _session_hash(session_id: str) -> str:
     return "h" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:24]
 
 
-def _session_scope(session_id: str) -> str:
-    """The session part of a memory key: the ID itself, or its hash when too long."""
-    if len(session_id) <= MAX_SESSION_SCOPE:
-        return session_id
-    return _session_hash(session_id)
+def _memory_key(prefix: str, session_id: Optional[str], digest: str) -> Optional[str]:
+    """``<prefix>.<session>.<digest>``, within Bilinc's key length limit.
 
-
-def _session_field(session_id: Optional[str]) -> Optional[str]:
-    """The sessionId sent to Bilinc: the ID, or its hash when it is very long."""
-    if session_id is None or len(session_id) <= MAX_SOURCE_LENGTH:
-        return session_id
-    return _session_hash(session_id)
+    The session ID is used as is; only when the key would be too long is it
+    replaced by its hash. If even that is too long, there is no valid key: None.
+    """
+    candidates = (
+        [f"{prefix}.{session_id}.{digest}", f"{prefix}.{_session_hash(session_id)}.{digest}"]
+        if session_id
+        else [f"{prefix}.{digest}"]
+    )
+    for key in candidates:
+        if len(key) <= MAX_KEY_LENGTH:
+            return key
+    return None
 
 
 class BilincMemoryBlock(BaseMemoryBlock[str]):
@@ -75,8 +75,10 @@ class BilincMemoryBlock(BaseMemoryBlock[str]):
     The session of a write is this block's ``session_id`` field when it is set;
     otherwise the ``session_id`` that ``Memory`` passes to ``aput`` (``Memory``
     always passes one, its own ID). Writes from different sessions get different
-    keys even when their messages are the same. A blank session ID is ignored; a
-    session ID longer than 64 characters is replaced by its hash in the key.
+    keys even when their messages are the same. A blank session ID is ignored.
+    The session ID is sent to Bilinc as is; in the key it is replaced by its hash
+    only when the key would pass Bilinc's 512-character limit. If the key is still
+    too long (a very long ``key_prefix``), a warning is logged and the write skipped.
 
     Bilinc failures (no key, rate limit, connection, validation) never break the
     agent's turn: they are logged as warnings, a read returns no memories and a
@@ -89,12 +91,7 @@ class BilincMemoryBlock(BaseMemoryBlock[str]):
     )
     api_key: Optional[SecretStr] = Field(default=None, exclude=True)
     base_url: Optional[str] = Field(default=None)
-    key_prefix: str = Field(
-        default="llamaindex.chat",
-        min_length=1,
-        max_length=MAX_KEY_PREFIX,
-        description="Prefix for written keys.",
-    )
+    key_prefix: str = Field(default="llamaindex.chat", description="Prefix for written keys.")
     write_memory_type: str = Field(default="episodic")
     importance: float = Field(default=0.5, ge=0.0, le=1.0)
     source: Optional[str] = Field(default="llama-index")
@@ -172,14 +169,22 @@ class BilincMemoryBlock(BaseMemoryBlock[str]):
         digest = hashlib.sha256(
             json.dumps([session_id, turns], ensure_ascii=False, sort_keys=True).encode("utf-8")
         ).hexdigest()
-        scope = f"{_session_scope(session_id)}." if session_id else ""
+        key = _memory_key(self.key_prefix, session_id, digest[:16])
+        if key is None:
+            logger.warning(
+                "Bilinc memory key would exceed %d characters even with a hashed session "
+                "(key_prefix is %d characters); these messages were not saved.",
+                MAX_KEY_LENGTH,
+                len(self.key_prefix),
+            )
+            return
         self.client.commit(
-            f"{self.key_prefix}.{scope}{digest[:16]}",
+            key,
             {"messages": turns},
             memory_type=self.write_memory_type,
             importance=self.importance,
             source=self.source,
-            session_id=_session_field(session_id),
+            session_id=session_id,
             idempotency_key=f"llamaindex-{digest[:32]}",
         )
 

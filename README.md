@@ -56,7 +56,7 @@ response = await agent.run("Remember that I prefer short answers.", memory=memor
 
 Each flush is written once, with an idempotency key derived from its session and content. Keys are `<prefix>.<session>.<hash>`. The session is the block's `session_id` when it is set; otherwise it is the one `Memory` passes (`Memory` always passes its own `session_id`). The same messages in two sessions are saved as two memories.
 
-Session IDs are trimmed, and a blank one is ignored. A session ID longer than 64 characters appears in the key as its hash, so the key stays within Bilinc's 512-character limit. One longer than 256 characters is also sent to Bilinc as its hash.
+Session IDs are trimmed, and a blank one is ignored. The session ID is sent to Bilinc as is. In the key, it is replaced by its hash only when the key would pass Bilinc's 512-character limit. If the key is still too long, because `key_prefix` itself is very long, a warning is logged and the write is skipped.
 
 Bilinc failures never break the agent's turn. A missing key, a rate limit, a connection error or a validation error is logged as a warning (logger `llama_index.memory.bilinc.base`). A read then returns no memories, and a write is skipped. Saves and recalls use Bilinc credits; see [pricing](https://bilinc.space/pricing).
 
