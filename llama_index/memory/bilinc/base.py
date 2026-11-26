@@ -46,26 +46,29 @@ def _session_hash(session_id: str) -> str:
 
 
 def _session_field(session_id: Optional[str]) -> Optional[str]:
-    """The sessionId sent to Bilinc: the ID itself, or its hash when it is too long."""
+    """The session as sent to Bilinc: the ID itself, or its hash when it is too long."""
     if session_id is None or len(session_id) <= MAX_SESSION_ID_LENGTH:
         return session_id
     return _session_hash(session_id)
 
 
-def _memory_key(prefix: str, session_id: Optional[str], digest: str) -> Optional[str]:
-    """``<prefix>.<session>.<digest>``, within Bilinc's key length limit.
+def _key_and_session(
+    prefix: str, session_id: Optional[str], digest: str
+) -> Optional[tuple[str, Optional[str]]]:
+    """The memory key and the sessionId to send, using the same session identity.
 
-    The session ID is used as is; only when the key would be too long is it
-    replaced by its hash. If even that is too long, there is no valid key: None.
+    The key is ``<prefix>.<session>.<digest>`` with the same session value that
+    is sent as sessionId: the ID itself up to 256 characters, else its hash. If
+    the key would still pass Bilinc's 512-character limit, the hash is used in
+    both places. If even that is too long, there is no valid key: None.
     """
-    candidates = (
-        [f"{prefix}.{session_id}.{digest}", f"{prefix}.{_session_hash(session_id)}.{digest}"]
-        if session_id
-        else [f"{prefix}.{digest}"]
-    )
-    for key in candidates:
+    if not session_id:
+        key = f"{prefix}.{digest}"
+        return (key, None) if len(key) <= MAX_KEY_LENGTH else None
+    for session in dict.fromkeys([_session_field(session_id), _session_hash(session_id)]):
+        key = f"{prefix}.{session}.{digest}"
         if len(key) <= MAX_KEY_LENGTH:
-            return key
+            return key, session
     return None
 
 
@@ -86,9 +89,9 @@ class BilincMemoryBlock(BaseMemoryBlock[str]):
     otherwise the ``session_id`` that ``Memory`` passes to ``aput`` (``Memory``
     always passes one, its own ID). Writes from different sessions get different
     keys even when their messages are the same. A blank session ID is ignored.
-    The session ID is sent to Bilinc as is up to 256 characters (the server's
-    limit); a longer one is sent as its hash. In the key it is replaced by its
-    hash only when the key would pass Bilinc's 512-character limit. If the key is still
+    The key and sessionId always carry the same session value: the ID itself up
+    to 256 characters (the server's limit), else its hash. If the key would pass
+    Bilinc's 512-character limit, the hash is used in both. If the key is still
     too long (a very long ``key_prefix``), a warning is logged and the write skipped.
 
     Bilinc failures (no key, rate limit, connection, validation) never break the
@@ -180,8 +183,8 @@ class BilincMemoryBlock(BaseMemoryBlock[str]):
         digest = hashlib.sha256(
             json.dumps([session_id, turns], ensure_ascii=False, sort_keys=True).encode("utf-8")
         ).hexdigest()
-        key = _memory_key(self.key_prefix, session_id, digest[:16])
-        if key is None:
+        target = _key_and_session(self.key_prefix, session_id, digest[:16])
+        if target is None:
             logger.warning(
                 "Bilinc memory key would exceed %d characters even with a hashed session "
                 "(key_prefix is %d characters); these messages were not saved.",
@@ -189,13 +192,14 @@ class BilincMemoryBlock(BaseMemoryBlock[str]):
                 len(self.key_prefix),
             )
             return
+        key, session_field = target
         self.client.commit(
             key,
             {"messages": turns},
             memory_type=self.write_memory_type,
             importance=self.importance,
             source=self.source,
-            session_id=_session_field(session_id),
+            session_id=session_field,
             idempotency_key=f"llamaindex-{digest[:32]}",
         )
 

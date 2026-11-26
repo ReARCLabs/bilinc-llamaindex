@@ -18,7 +18,7 @@ async def test_300_character_session_is_hashed_for_the_server() -> None:
     body = fake.calls[0]["json"]
     assert body["sessionId"] != session
     assert len(body["sessionId"]) <= 256 and body["sessionId"].startswith("h")
-    assert f".{session}." in body["key"]  # the key still fits, so it keeps the ID itself
+    assert f".{body['sessionId']}." in body["key"]  # round 5: same identity in the key
 
 
 async def test_session_at_the_limit_is_sent_as_is() -> None:
