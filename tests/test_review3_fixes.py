@@ -23,12 +23,12 @@ async def test_short_session_id_is_used_as_is() -> None:
     assert f".{session}." in body["key"]
 
 
-async def test_long_session_id_is_hashed_only_in_the_key() -> None:
+async def test_long_session_id_is_hashed_in_key_and_session_field() -> None:
     fake = FakeTransport({COMMIT: (201, {})})
     session = "s" * 600
     await block_for(fake).aput(msgs(), session_id=session)
     body = fake.calls[0]["json"]
-    assert body["sessionId"] == session  # no made-up 256 limit
+    assert body["sessionId"] != session and body["sessionId"].startswith("h")  # round 4
     assert session not in body["key"]
     assert len(body["key"]) <= MAX_KEY_LENGTH
 

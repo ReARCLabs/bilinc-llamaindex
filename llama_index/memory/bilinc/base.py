@@ -16,6 +16,9 @@ from bilinc import BilincError, CloudClient
 from bilinc.client import MAX_KEY_LENGTH, MAX_QUERY_LENGTH
 
 MEMORY_TYPES = ("episodic", "procedural", "semantic", "working", "spatial")
+# The Bilinc server rejects a longer sessionId: it validates session_id with
+# max_length=256 (Bilinc Cloud, cloud/service.py:63). The SDK does not check it.
+MAX_SESSION_ID_LENGTH = 256
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +43,13 @@ def _clean_session(value: Any) -> Optional[str]:
 
 def _session_hash(session_id: str) -> str:
     return "h" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:24]
+
+
+def _session_field(session_id: Optional[str]) -> Optional[str]:
+    """The sessionId sent to Bilinc: the ID itself, or its hash when it is too long."""
+    if session_id is None or len(session_id) <= MAX_SESSION_ID_LENGTH:
+        return session_id
+    return _session_hash(session_id)
 
 
 def _memory_key(prefix: str, session_id: Optional[str], digest: str) -> Optional[str]:
@@ -76,8 +86,9 @@ class BilincMemoryBlock(BaseMemoryBlock[str]):
     otherwise the ``session_id`` that ``Memory`` passes to ``aput`` (``Memory``
     always passes one, its own ID). Writes from different sessions get different
     keys even when their messages are the same. A blank session ID is ignored.
-    The session ID is sent to Bilinc as is; in the key it is replaced by its hash
-    only when the key would pass Bilinc's 512-character limit. If the key is still
+    The session ID is sent to Bilinc as is up to 256 characters (the server's
+    limit); a longer one is sent as its hash. In the key it is replaced by its
+    hash only when the key would pass Bilinc's 512-character limit. If the key is still
     too long (a very long ``key_prefix``), a warning is logged and the write skipped.
 
     Bilinc failures (no key, rate limit, connection, validation) never break the
@@ -184,7 +195,7 @@ class BilincMemoryBlock(BaseMemoryBlock[str]):
             memory_type=self.write_memory_type,
             importance=self.importance,
             source=self.source,
-            session_id=session_id,
+            session_id=_session_field(session_id),
             idempotency_key=f"llamaindex-{digest[:32]}",
         )
 
