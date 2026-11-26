@@ -52,9 +52,11 @@ response = await agent.run("Remember that I prefer short answers.", memory=memor
 | `memory_types` | all | Limit recall to these types |
 | `write_enabled` | `True` | `False` makes the block read-only |
 | `priority` | `0` | `Memory` truncation priority (0 = never truncate) |
-| `session_id` | none | Session for writes when `Memory` does not pass one |
+| `session_id` | none | Session for writes; when set, it wins over the session `Memory` passes |
 
-Each flush is written once, with an idempotency key derived from its session and content. Keys are `<prefix>.<session_id>.<hash>`: the session comes from `Memory` (its `session_id`), else from the block's `session_id`. The same messages in two sessions are saved as two memories.
+Each flush is written once, with an idempotency key derived from its session and content. Keys are `<prefix>.<session>.<hash>`. The session is the block's `session_id` when it is set; otherwise it is the one `Memory` passes (`Memory` always passes its own `session_id`). The same messages in two sessions are saved as two memories.
+
+Session IDs are trimmed, and a blank one is ignored. A session ID longer than 64 characters appears in the key as its hash, so the key stays within Bilinc's 512-character limit. One longer than 256 characters is also sent to Bilinc as its hash.
 
 Bilinc failures never break the agent's turn. A missing key, a rate limit, a connection error or a validation error is logged as a warning (logger `llama_index.memory.bilinc.base`). A read then returns no memories, and a write is skipped. Saves and recalls use Bilinc credits; see [pricing](https://bilinc.space/pricing).
 

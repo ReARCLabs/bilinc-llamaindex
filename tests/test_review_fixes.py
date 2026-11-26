@@ -118,13 +118,14 @@ async def test_same_content_in_two_sessions_gets_two_keys() -> None:
     assert first["headers"]["Idempotency-Key"] != second["headers"]["Idempotency-Key"]
 
 
-async def test_block_session_field_is_the_fallback() -> None:
+async def test_block_session_field_wins_over_the_call() -> None:
+    # Round 2, finding 4: a session set on the block takes precedence.
     fake = FakeTransport({COMMIT: (201, {})})
     block = block_for(fake, session_id="field-session")
     await block.aput(msgs())
     await block.aput(msgs(), session_id="call-session")
     assert fake.calls[0]["json"]["sessionId"] == "field-session"
-    assert fake.calls[1]["json"]["sessionId"] == "call-session"
+    assert fake.calls[1]["json"]["sessionId"] == "field-session"
 
 
 async def test_short_term_flush_respects_accept_flag() -> None:

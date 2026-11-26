@@ -13,9 +13,12 @@ from llama_index.core.bridge.pydantic import Field, PrivateAttr, SecretStr
 from llama_index.core.memory.memory import BaseMemoryBlock
 
 from bilinc import BilincError, CloudClient
+from bilinc.client import MAX_KEY_LENGTH, MAX_QUERY_LENGTH, MAX_SOURCE_LENGTH
 
 MEMORY_TYPES = ("episodic", "procedural", "semantic", "working", "spatial")
-MAX_QUERY_LENGTH = 4096
+# A session ID goes into the memory key; longer ones are replaced by a hash there.
+MAX_SESSION_SCOPE = 64
+MAX_KEY_PREFIX = MAX_KEY_LENGTH - MAX_SESSION_SCOPE - 18  # ".<scope>.<16 hex>"
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +31,32 @@ def _text(value: Any) -> str:
 
 def _message_text(message: ChatMessage) -> str:
     return (message.content or "").strip()
+
+
+def _clean_session(value: Any) -> Optional[str]:
+    """A usable session ID, or None for a missing or blank one."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _session_hash(session_id: str) -> str:
+    return "h" + hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:24]
+
+
+def _session_scope(session_id: str) -> str:
+    """The session part of a memory key: the ID itself, or its hash when too long."""
+    if len(session_id) <= MAX_SESSION_SCOPE:
+        return session_id
+    return _session_hash(session_id)
+
+
+def _session_field(session_id: Optional[str]) -> Optional[str]:
+    """The sessionId sent to Bilinc: the ID, or its hash when it is very long."""
+    if session_id is None or len(session_id) <= MAX_SOURCE_LENGTH:
+        return session_id
+    return _session_hash(session_id)
 
 
 class BilincMemoryBlock(BaseMemoryBlock[str]):
@@ -43,9 +72,11 @@ class BilincMemoryBlock(BaseMemoryBlock[str]):
     The key comes from ``api_key``, else ``BILINC_API_KEY``, else the key saved by
     ``bilinc login``. A pre-built ``bilinc.CloudClient`` can be passed as ``client``.
 
-    The session of a write comes from the ``session_id`` that ``Memory`` passes to
-    ``aput``, else from this block's ``session_id`` field. Writes from different
-    sessions get different keys even when their messages are the same.
+    The session of a write is this block's ``session_id`` field when it is set;
+    otherwise the ``session_id`` that ``Memory`` passes to ``aput`` (``Memory``
+    always passes one, its own ID). Writes from different sessions get different
+    keys even when their messages are the same. A blank session ID is ignored; a
+    session ID longer than 64 characters is replaced by its hash in the key.
 
     Bilinc failures (no key, rate limit, connection, validation) never break the
     agent's turn: they are logged as warnings, a read returns no memories and a
@@ -58,7 +89,12 @@ class BilincMemoryBlock(BaseMemoryBlock[str]):
     )
     api_key: Optional[SecretStr] = Field(default=None, exclude=True)
     base_url: Optional[str] = Field(default=None)
-    key_prefix: str = Field(default="llamaindex.chat", description="Prefix for written keys.")
+    key_prefix: str = Field(
+        default="llamaindex.chat",
+        min_length=1,
+        max_length=MAX_KEY_PREFIX,
+        description="Prefix for written keys.",
+    )
     write_memory_type: str = Field(default="episodic")
     importance: float = Field(default=0.5, ge=0.0, le=1.0)
     source: Optional[str] = Field(default="llama-index")
@@ -68,7 +104,7 @@ class BilincMemoryBlock(BaseMemoryBlock[str]):
     write_enabled: bool = Field(default=True, description="Set False for a read-only block.")
     session_id: Optional[str] = Field(
         default=None,
-        description="Session used for writes when Memory does not pass one.",
+        description="Session for writes. When set, it wins over the session Memory passes.",
     )
 
     _client: Optional[CloudClient] = PrivateAttr(default=None)
@@ -136,27 +172,26 @@ class BilincMemoryBlock(BaseMemoryBlock[str]):
         digest = hashlib.sha256(
             json.dumps([session_id, turns], ensure_ascii=False, sort_keys=True).encode("utf-8")
         ).hexdigest()
-        scope = f"{session_id}." if session_id else ""
+        scope = f"{_session_scope(session_id)}." if session_id else ""
         self.client.commit(
             f"{self.key_prefix}.{scope}{digest[:16]}",
             {"messages": turns},
             memory_type=self.write_memory_type,
             importance=self.importance,
             source=self.source,
-            session_id=session_id,
+            session_id=_session_field(session_id),
             idempotency_key=f"llamaindex-{digest[:32]}",
         )
 
     def _session_for(self, messages: List[ChatMessage], session_id: Optional[str]) -> Optional[str]:
-        if session_id:
-            return session_id
-        if self.session_id:
-            return self.session_id
+        """Block field first, then the value Memory passed, then tagged messages."""
+        candidates = [self.session_id, session_id]
         # Older callers may have tagged the messages themselves.
-        for message in messages:
-            tagged = message.additional_kwargs.get("session_id")
-            if tagged:
-                return str(tagged)
+        candidates += [m.additional_kwargs.get("session_id") for m in messages]
+        for candidate in candidates:
+            cleaned = _clean_session(candidate)
+            if cleaned:
+                return cleaned
         return None
 
     async def _write(self, messages: List[ChatMessage], session_id: Optional[str]) -> None:
